@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+typedef JsonMap = Map<String, dynamic>;
+
 // Se inyecta automáticamente desde GitHub Secrets al compilar el APK
 const String kEmbeddedApiKey = String.fromEnvironment(
   'GEMINI_API_KEY',
@@ -13,7 +15,7 @@ const String kEmbeddedApiKey = String.fromEnvironment(
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUiOverlayStyle(
+  SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
@@ -104,18 +106,18 @@ class SavedVerse {
     required this.savedDate,
   });
 
-  Map<String, dynamic> toJson() => {
+  JsonMap toJson() => {
         'id': id,
         'verseRef': verseRef,
         'verseText': verseText,
         'savedDate': savedDate,
       };
 
-  factory SavedVerse.fromJson(Map<String, dynamic> json) => SavedVerse(
-        id: json['id'] ?? '',
-        verseRef: json['verseRef'] ?? '',
-        verseText: json['verseText'] ?? '',
-        savedDate: json['savedDate'] ?? '',
+  factory SavedVerse.fromJson(JsonMap json) => SavedVerse(
+        id: json['id']?.toString() ?? '',
+        verseRef: json['verseRef']?.toString() ?? '',
+        verseText: json['verseText']?.toString() ?? '',
+        savedDate: json['savedDate']?.toString() ?? '',
       );
 }
 
@@ -163,7 +165,7 @@ class PrayerCapsule {
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  JsonMap toJson() => {
         'id': id,
         'situation': situation,
         'verseRef': verseRef,
@@ -176,18 +178,22 @@ class PrayerCapsule {
         'overcomeAt': overcomeAt?.toIso8601String(),
       };
 
-  factory PrayerCapsule.fromJson(Map<String, dynamic> json) => PrayerCapsule(
-        id: json['id'] ?? '',
-        situation: json['situation'] ?? '',
-        verseRef: json['verseRef'] ?? '',
-        verseText: json['verseText'] ?? '',
-        chosenStep: json['chosenStep'],
-        createdAt: DateTime.tryParse(json['createdAt'] ?? '') ?? DateTime.now(),
-        unlockAt: DateTime.tryParse(json['unlockAt'] ?? '') ?? DateTime.now(),
-        isOvercome: json['isOvercome'] ?? false,
-        outcomeNote: json['outcomeNote'],
+  factory PrayerCapsule.fromJson(JsonMap json) => PrayerCapsule(
+        id: json['id']?.toString() ?? '',
+        situation: json['situation']?.toString() ?? '',
+        verseRef: json['verseRef']?.toString() ?? '',
+        verseText: json['verseText']?.toString() ?? '',
+        chosenStep: json['chosenStep']?.toString(),
+        createdAt:
+            DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+                DateTime.now(),
+        unlockAt:
+            DateTime.tryParse(json['unlockAt']?.toString() ?? '') ??
+                DateTime.now(),
+        isOvercome: json['isOvercome'] == true,
+        outcomeNote: json['outcomeNote']?.toString(),
         overcomeAt: json['overcomeAt'] != null
-            ? DateTime.tryParse(json['overcomeAt'])
+            ? DateTime.tryParse(json['overcomeAt'].toString())
             : null,
       );
 }
@@ -211,10 +217,10 @@ class QuickBibleTopic {
 class BibleAiService {
   static const List<String> _models = [
     'gemini-flash-latest',
+    'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
   ];
 
-  // Guía rápida para la pestaña Biblia (siempre disponible sin internet)
   static const List<QuickBibleTopic> topics = [
     QuickBibleTopic(
       category: 'Paz mental',
@@ -315,10 +321,11 @@ Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con e
 - "verseText": texto breve y claro en español de ese versículo (fiel al pasaje bíblico).
 ''';
 
-    // Armar historial limpio (últimos 10 mensajes reales para mantener contexto)
-    final List> contents = [];
-    final recent = history.where((m) => !m.isError && m.id != 'welcome_1').toList();
-    final slice = recent.length > 10 ? recent.sublist(recent.length - 10) : recent;
+    final List<JsonMap> contents = [];
+    final recent =
+        history.where((m) => !m.isError && m.id != 'welcome_1').toList();
+    final slice =
+        recent.length > 10 ? recent.sublist(recent.length - 10) : recent;
 
     for (final m in slice) {
       if (m.isUser) {
@@ -341,7 +348,6 @@ Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con e
       }
     }
 
-    // Asegurar que el mensaje actual esté al final
     if (contents.isEmpty || contents.last['role'] != 'user') {
       contents.add({
         'role': 'user',
@@ -379,7 +385,7 @@ Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con e
             .timeout(const Duration(seconds: 22));
 
         if (response.statusCode == 200) {
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          final body = jsonDecode(response.body) as JsonMap;
           final rawText = body['candidates']?[0]?['content']?['parts']?[0]
                   ?['text']
               ?.toString();
@@ -398,7 +404,6 @@ Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con e
         } else if (response.statusCode == 429) {
           lastError =
               'Llegaste al límite momentáneo del plan gratuito de Gemini. Espera un minutico e intenta de nuevo.';
-          // Probamos el segundo modelo antes de rendirnos
           continue;
         } else {
           lastError = 'El servidor respondió con error ${response.statusCode}.';
@@ -439,7 +444,7 @@ Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con e
         cleaned = cleaned.substring(start, end + 1);
       }
 
-      final parsed = jsonDecode(cleaned) as Map<String, dynamic>;
+      final parsed = jsonDecode(cleaned) as JsonMap;
       final reply = parsed['reply']?.toString().trim();
       final verseRef = parsed['verseRef']?.toString().trim();
       final verseText = parsed['verseText']?.toString().trim();
@@ -460,7 +465,6 @@ Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con e
         figureStory: parsed['figureStory']?.toString().trim(),
       );
     } catch (_) {
-      // Si el modelo devolvió texto normal en vez de JSON, igual mostramos la respuesta real
       return ChatMessage(
         id: DateTime.now().microsecondsSinceEpoch.toString(),
         isUser: false,
@@ -534,11 +538,15 @@ class _HomeScreenState extends State<HomeScreen> {
       _apiKey = localKey.trim().isNotEmpty ? localKey.trim() : kEmbeddedApiKey;
       if (capJson != null) {
         final list = jsonDecode(capJson) as List;
-        _capsules = list.map((e) => PrayerCapsule.fromJson(e)).toList();
+        _capsules = list
+            .map((e) => PrayerCapsule.fromJson(JsonMap.from(e as Map)))
+            .toList();
       }
       if (savedJson != null) {
         final list = jsonDecode(savedJson) as List;
-        _savedList = list.map((e) => SavedVerse.fromJson(e)).toList();
+        _savedList = list
+            .map((e) => SavedVerse.fromJson(JsonMap.from(e as Map)))
+            .toList();
       }
     });
   }
@@ -1167,7 +1175,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           Text(
                             _crossroadsMode && _selectedTab == 0
                                 ? 'Modo Encrucijada'
-                                : (hasKey ? 'Chat Bíblico • IA activa' : 'Falta API Key'),
+                                : (hasKey
+                                    ? 'Chat Bíblico • IA activa'
+                                    : 'Falta API Key'),
                             style: TextStyle(
                               color: kGold.withAlpha(220),
                               fontSize: 12,
@@ -1557,7 +1567,11 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 6),
             Text(
               msg.text,
-              style: const TextStyle(color: kTextPrimary, fontSize: 13.5, height: 1.4),
+              style: const TextStyle(
+                color: kTextPrimary,
+                fontSize: 13.5,
+                height: 1.4,
+              ),
             ),
             if (_apiKey.trim().isEmpty) ...[
               const SizedBox(height: 10),
