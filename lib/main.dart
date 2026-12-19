@@ -1,12 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+// Se inyecta automáticamente desde GitHub Secrets al compilar el APK
+const String kEmbeddedApiKey = String.fromEnvironment(
+  'GEMINI_API_KEY',
+  defaultValue: '',
+);
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
+  SystemChrome.setSystemUiOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
@@ -15,7 +22,7 @@ void main() {
   runApp(const PalabraVivaApp());
 }
 
-// Paleta exacta basada en el diseño aprobado
+// Paleta visual aprobada
 const Color kBg = Color(0xFF0E1116);
 const Color kSurface = Color(0xFF171B22);
 const Color kUserBubble = Color(0xFF232933);
@@ -57,10 +64,11 @@ class PalabraVivaApp extends StatelessWidget {
 class ChatMessage {
   final String id;
   final bool isUser;
+  final bool isError;
   final String text;
   final String time;
   final String? verseRef;
-  final String? verseTeaching;
+  final String? verseText;
   final bool isCrossroads;
   final String? impulsePath;
   final String? wisePath;
@@ -72,8 +80,9 @@ class ChatMessage {
     required this.isUser,
     required this.text,
     required this.time,
+    this.isError = false,
     this.verseRef,
-    this.verseTeaching,
+    this.verseText,
     this.isCrossroads = false,
     this.impulsePath,
     this.wisePath,
@@ -82,30 +91,30 @@ class ChatMessage {
   });
 }
 
-class SavedTeaching {
+class SavedVerse {
   final String id;
   final String verseRef;
-  final String teaching;
+  final String verseText;
   final String savedDate;
 
-  SavedTeaching({
+  SavedVerse({
     required this.id,
     required this.verseRef,
-    required this.teaching,
+    required this.verseText,
     required this.savedDate,
   });
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'verseRef': verseRef,
-        'teaching': teaching,
+        'verseText': verseText,
         'savedDate': savedDate,
       };
 
-  factory SavedTeaching.fromJson(Map<String, dynamic> json) => SavedTeaching(
+  factory SavedVerse.fromJson(Map<String, dynamic> json) => SavedVerse(
         id: json['id'] ?? '',
         verseRef: json['verseRef'] ?? '',
-        teaching: json['teaching'] ?? '',
+        verseText: json['verseText'] ?? '',
         savedDate: json['savedDate'] ?? '',
       );
 }
@@ -114,7 +123,7 @@ class PrayerCapsule {
   final String id;
   final String situation;
   final String verseRef;
-  final String teaching;
+  final String verseText;
   final String? chosenStep;
   final DateTime createdAt;
   final DateTime unlockAt;
@@ -126,7 +135,7 @@ class PrayerCapsule {
     required this.id,
     required this.situation,
     required this.verseRef,
-    required this.teaching,
+    required this.verseText,
     this.chosenStep,
     required this.createdAt,
     required this.unlockAt,
@@ -144,7 +153,7 @@ class PrayerCapsule {
       id: id,
       situation: situation,
       verseRef: verseRef,
-      teaching: teaching,
+      verseText: verseText,
       chosenStep: chosenStep,
       createdAt: createdAt,
       unlockAt: unlockAt,
@@ -158,7 +167,7 @@ class PrayerCapsule {
         'id': id,
         'situation': situation,
         'verseRef': verseRef,
-        'teaching': teaching,
+        'verseText': verseText,
         'chosenStep': chosenStep,
         'createdAt': createdAt.toIso8601String(),
         'unlockAt': unlockAt.toIso8601String(),
@@ -171,7 +180,7 @@ class PrayerCapsule {
         id: json['id'] ?? '',
         situation: json['situation'] ?? '',
         verseRef: json['verseRef'] ?? '',
-        teaching: json['teaching'] ?? '',
+        verseText: json['verseText'] ?? '',
         chosenStep: json['chosenStep'],
         createdAt: DateTime.tryParse(json['createdAt'] ?? '') ?? DateTime.now(),
         unlockAt: DateTime.tryParse(json['unlockAt'] ?? '') ?? DateTime.now(),
@@ -183,448 +192,282 @@ class PrayerCapsule {
       );
 }
 
-class TopicGuide {
+class QuickBibleTopic {
   final String category;
   final String title;
-  final List<String> keywords;
-  final String reply;
   final String verseRef;
-  final String verseTeaching;
-  final String impulsePath;
-  final String wisePath;
-  final String figureName;
-  final String figureStory;
+  final String summary;
 
-  const TopicGuide({
+  const QuickBibleTopic({
     required this.category,
     required this.title,
-    required this.keywords,
-    required this.reply,
     required this.verseRef,
-    required this.verseTeaching,
-    required this.impulsePath,
-    required this.wisePath,
-    required this.figureName,
-    required this.figureStory,
+    required this.summary,
   });
 }
 
-// ==================== MOTOR BÍBLICO OFFLINE + IA ====================
+// ==================== CONEXIÓN REAL CON GEMINI ====================
 
-class BibleBrain {
-  static const List<TopicGuide> guides = [
-    TopicGuide(
+class BibleAiService {
+  static const List<String> _models = [
+    'gemini-flash-latest',
+    'gemini-3.5-flash-lite',
+  ];
+
+  // Guía rápida para la pestaña Biblia (siempre disponible sin internet)
+  static const List<QuickBibleTopic> topics = [
+    QuickBibleTopic(
       category: 'Paz mental',
       title: 'Ansiedad y preocupaciones',
-      keywords: [
-        'ansiedad',
-        'ansioso',
-        'preocupado',
-        'preocupacion',
-        'estres',
-        'nervios',
-        'miedo',
-        'agobiado',
-        'presion'
-      ],
-      reply:
-          'No tienes que cargar todo el peso tú solo ni resolver el futuro hoy mismo. La Biblia invita a soltar la angustia a través de la oración y a enfocarte en dar un paso tranquilo a la vez:',
       verseRef: 'Filipenses 4:6-7',
-      verseTeaching:
-          'En lugar de dejarte consumir por la preocupación, lleva cada inquietud a Dios con sinceridad y gratitud; esa confianza trae una paz serena que cuida tu mente y tu corazón.',
-      impulsePath:
-          'Seguir dándole mil vueltas en tu cabeza toda la noche, imaginando el peor escenario y agotándote sin cambiar nada.',
-      wisePath:
-          'Anota hoy en una lista las dos cosas que sí están en tus manos hacer mañana, y suelta en oración lo que no puedes controlar.',
-      figureName: 'Elías en el desierto',
-      figureStory:
-          'Aun después de grandes victorias, se sintió agotado y vencido por la presión; Dios primero lo dejó descansar y comer antes de mostrarle el siguiente paso.',
+      summary:
+          'No cargues tus preocupaciones en silencio: preséntalas a Dios en oración con gratitud, y su paz cuidará tu mente y tu corazón.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Relaciones',
-      title: 'Rabia, peleas y ganas de responder feo',
-      keywords: [
-        'rabia',
-        'enojo',
-        'molesto',
-        'pelea',
-        'discutir',
-        'responder',
-        'insulto',
-        'venganza',
-        'furia',
-        'fallo',
-        'traicion'
-      ],
-      reply:
-          'Cuando alguien te falla o te provoca, lo más fácil es explotar en caliente. Pero la sabiduría bíblica enseña que dominar tu reacción es señal de fuerza real, no de debilidad:',
+      title: 'Cuando tienes ganas de responder con rabia',
       verseRef: 'Proverbios 15:1',
-      verseTeaching:
-          'Responder con calma y respeto apaga la tensión de una pelea, mientras que las palabras hirientes solo hacen el problema mucho más grande.',
-      impulsePath:
-          'Contestar en caliente con sarcasmo o insultos para desahogarte hoy, dañando la relación y sintiéndote peor después.',
-      wisePath:
-          'Espera al menos dos horas antes de contestar. Cuando baje la molestia, di con claridad qué te dolió sin atacar a la otra persona.',
-      figureName: 'David frente a Saúl',
-      figureStory:
-          'Tuvo la oportunidad perfecta de vengarse de quien lo perseguía injustamente, pero eligió frenarse y mantener su conciencia limpia.',
+      summary:
+          'Una respuesta calmada apaga la tensión de una pelea, mientras que las palabras hirientes solo hacen el incendio más grande.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Ánimo',
-      title: 'Tristeza, desánimo o bajón',
-      keywords: [
-        'triste',
-        'tristeza',
-        'bajon',
-        'llorar',
-        'deprimido',
-        'desanimo',
-        'vacio',
-        'cansado',
-        'mal dia',
-        'dolor'
-      ],
-      reply:
-          'Estar mal un día no significa que hayas fallado ni que estés solo. La Biblia está llena de personas sinceras que expresaron su dolor sin esconderlo y encontraron consuelo:',
+      title: 'Días de tristeza o bajón',
       verseRef: 'Salmos 34:18',
-      verseTeaching:
-          'Dios está especialmente cerca de quienes tienen el corazón herido y sostiene a los que sienten que ya no tienen fuerzas.',
-      impulsePath:
-          'Aislarte por completo, encerrarte con pensamientos negativos y convencerte de que nadie entiende lo que sientes.',
-      wisePath:
-          'Date permiso de descansar hoy, habla con alguien de confianza sobre cómo te sientes y haz una pequeña actividad que te despeje la mente.',
-      figureName: 'David en los Salmos',
-      figureStory:
-          'No fingió estar siempre feliz: escribió abiertamente sus días más oscuros en forma de oración y poco a poco recuperó la esperanza.',
+      summary:
+          'Dios está especialmente cerca de quienes tienen el corazón herido y sostiene a los que sienten que ya no pueden más.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Decisiones',
-      title: 'Dudas sobre qué camino tomar',
-      keywords: [
-        'decision',
-        'decidir',
-        'duda',
-        'confundido',
-        'camino',
-        'futuro',
-        'elegir',
-        'consejo',
-        'no se que hacer',
-        'dilema'
-      ],
-      reply:
-          'Cuando tienes una decisión importante enfrente, el apuro suele ser mal consejero. La Biblia anima a pedir claridad y rodearte de buenos consejos antes de lanzarte:',
+      title: 'Pedir claridad antes de elegir',
       verseRef: 'Santiago 1:5',
-      verseTeaching:
-          'Si te falta claridad para saber cómo actuar, pídele sabiduría a Dios con confianza; Él la concede con generosidad y sin reproches.',
-      impulsePath:
-          'Elegir lo más rápido o lo que te presiona la gente alrededor sin pensar en cómo te afectará en unos meses.',
-      wisePath:
-          'Haz una pausa, evalúa cuál opción te deja en paz con tus valores y consulta la opinión de una persona madura que te aprecie.',
-      figureName: 'Salomón al iniciar su reinado',
-      figureStory:
-          'Al recibir una gran responsabilidad siendo joven, en vez de pedir fama o riqueza, pidió un corazón sabio para distinguir lo correcto.',
+      summary:
+          'Si no sabes qué camino tomar, pídele sabiduría a Dios con confianza; Él la da con generosidad y sin reproches.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Sanidad',
-      title: 'Perdonar y soltar rencor',
-      keywords: [
-        'perdon',
-        'perdonar',
-        'rencor',
-        'odio',
-        'herida',
-        'disculpa',
-        'ofensa',
-        'lastimo'
-      ],
-      reply:
-          'Perdonar no es justificar lo que te hicieron ni fingir que no dolió; es decidir que esa herida no va a controlar tu paz de aquí en adelante:',
+      title: 'Perdonar y soltar el rencor',
       verseRef: 'Colosenses 3:13',
-      verseTeaching:
-          'Aprende a tener paciencia con los errores ajenos y a perdonar de corazón, recordando la misma compasión con la que Dios nos trata.',
-      impulsePath:
-          'Guardar el rencor y revivir la ofensa cada día, cargando un veneno que termina haciéndote más daño a ti que al otro.',
-      wisePath:
-          'Decide soltar el deseo de venganza hoy. Puedes perdonar para liberar tu mente, manteniendo límites sanos si hace falta.',
-      figureName: 'José y sus hermanos',
-      figureStory:
-          'Sus propios hermanos lo traicionaron y lo vendieron, pero años después eligió perdonarlos y cortar el ciclo de venganza en su familia.',
+      summary:
+          'Ten paciencia con los errores ajenos y decide perdonar para liberar tu corazón del rencor.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Propósito',
-      title: 'Estudios, metas y miedo a fallar',
-      keywords: [
-        'estudio',
-        'examen',
-        'proyecto',
-        'trabajo',
-        'fallar',
-        'fracaso',
-        'meta',
-        'esfuerzo',
-        'pereza',
-        'flojera',
-        'exito'
-      ],
-      reply:
-          'El miedo a equivocarse paraliza más que los errores mismos. La Biblia valora el esfuerzo constante, la disciplina diaria y el valor para empezar:',
+      title: 'Valentía frente a retos y estudios',
       verseRef: 'Josué 1:9',
-      verseTeaching:
-          'Avanza con valentía y firmeza; no dejes que el temor ni el desánimo te detengan, porque Dios camina contigo en cada etapa.',
-      impulsePath:
-          'Dejar todo para última hora o rendirte antes de intentar solo por miedo a que no salga perfecto.',
-      wisePath:
-          'Divide lo que tienes pendiente en bloques pequeños de 25 minutos y empieza hoy por la parte más sencilla para agarrar ritmo.',
-      figureName: 'Nehemías reconstruyendo el muro',
-      figureStory:
-          'Frente a una obra que parecía imposible y llena de críticas, organizó el trabajo por secciones y no paró hasta terminarla.',
+      summary:
+          'Sé valiente y firme; no dejes que el miedo ni el desánimo te frenen porque no caminas solo.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Carácter',
       title: 'Tentación y presión de grupo',
-      keywords: [
-        'tentacion',
-        'pecado',
-        'presion',
-        'amigos',
-        'malo',
-        'dudoso',
-        'caer',
-        'vicio',
-        'habito',
-        'mentir',
-        'mentira'
-      ],
-      reply:
-          'Cuando todos empujan hacia algo que sabes que te va a traer problemas, mantenerse firme cuesta, pero siempre hay una salida limpia antes de cruzar la línea:',
       verseRef: '1 Corintios 10:13',
-      verseTeaching:
-          'Ninguna prueba que enfrentes es imposible de superar; en medio de cada tentación siempre existe una salida para mantenerte firme.',
-      impulsePath:
-          'Ceder solo para encajar o por un gusto de cinco minutos, sabiendo que después vendrán la culpa y las consecuencias.',
-      wisePath:
-          'Aléjate a tiempo del ambiente o la situación que te empuja a caer y sé directo diciendo que no, sin sentir que debes explicaciones largas.',
-      figureName: 'Daniel en Babilonia',
-      figureStory:
-          'Aunque estaba lejos de casa y bajo mucha presión para cambiar sus principios, decidió mantenerse fiel en lo pequeño desde el primer día.',
+      summary:
+          'Ninguna prueba es imposible de superar: en medio de la presión siempre existe una salida limpia para mantenerte firme.',
     ),
-    TopicGuide(
+    QuickBibleTopic(
       category: 'Afecto',
-      title: 'Amor, pareja y amistad sana',
-      keywords: [
-        'amor',
-        'novia',
-        'novio',
-        'pareja',
-        'amistad',
-        'amigo',
-        'querer',
-        'celos',
-        'confianza',
-        'relacion'
-      ],
-      reply:
-          'El amor verdadero en la Biblia no es solo una emoción intensa de un rato; se nota en el trato diario, la paciencia, la lealtad y el respeto mutuo:',
+      title: 'Amor sano, pareja y amistad',
       verseRef: '1 Corintios 13:4-5',
-      verseTeaching:
-          'El amor auténtico es paciente y bondadoso; no se deja llevar por los celos, el orgullo ni el egoísmo, y busca siempre el bien del otro.',
-      impulsePath:
-          'Actuar por celos, orgullo o querer tener siempre la razón, dejando que pequeños roces enfríen el cariño.',
-      wisePath:
-          'Escucha de verdad lo que la otra persona necesita hoy y demuéstrale tu aprecio con un gesto sincero, sin esperar que adivine lo que sientes.',
-      figureName: 'Rut y Noemí',
-      figureStory:
-          'En el momento más duro, Rut demostró que el cariño de verdad se mide por la lealtad cuando las cosas no son fáciles.',
-    ),
-    TopicGuide(
-      category: 'Gratitud',
-      title: 'Soledad y gratitud diaria',
-      keywords: [
-        'solo',
-        'soledad',
-        'nadie',
-        'gracias',
-        'gratitud',
-        'versiculo del dia',
-        'dia',
-        'paz',
-        'bendicion'
-      ],
-      reply:
-          'Incluso en días silenciosos donde parece que nadie nota tu esfuerzo, no caminas a la deriva. Agradecer lo pequeño también cambia cómo ves el panorama:',
-      verseRef: 'Salmos 23:1-3',
-      verseTeaching:
-          'Cuando confías tu camino a Dios como tu guía, no te falta lo esencial: Él renueva tus fuerzas y te conduce por sendas seguras.',
-      impulsePath:
-          'Comparar tu vida con lo que ves en redes sociales y enfocarte únicamente en lo que te falta.',
-      wisePath:
-          'Dedica dos minutos hoy a reconocer tres cosas buenas que ya tienes y escribe un mensaje sincero a alguien que aprecies.',
-      figureName: 'Ester en momentos de incertidumbre',
-      figureStory:
-          'Pensó que su posición no bastaba para cambiar nada, pero descubrió que estaba exactamente en el lugar adecuado para hacer el bien.',
+      summary:
+          'El amor verdadero se nota en la paciencia, la bondad y el respeto diario, lejos de los celos y el egoísmo.',
     ),
   ];
 
-  static String _normalize(String input) {
-    return input
-        .toLowerCase()
-        .replaceAll('á', 'a')
-        .replaceAll('é', 'e')
-        .replaceAll('í', 'i')
-        .replaceAll('ó', 'o')
-        .replaceAll('ú', 'u')
-        .replaceAll('ñ', 'n');
-  }
-
-  static TopicGuide matchOffline(String query) {
-    final norm = _normalize(query);
-    TopicGuide? best;
-    int bestScore = 0;
-
-    for (final g in guides) {
-      int score = 0;
-      for (final kw in g.keywords) {
-        if (norm.contains(kw)) score += 2;
-      }
-      if (norm.contains(_normalize(g.category))) score += 1;
-      if (score > bestScore) {
-        bestScore = score;
-        best = g;
-      }
-    }
-
-    if (best != null) return best;
-
-    // Si es una pregunta abierta sin palabra clave directa, rotar de forma útil
-    final idx = query.length % guides.length;
-    final fallback = guides[idx];
-    return TopicGuide(
-      category: fallback.category,
-      title: fallback.title,
-      keywords: fallback.keywords,
-      reply:
-          'Buena pregunta. Mirando tu situación desde los principios de la Biblia, vale la pena frenar un momento y enfocarte en lo que te da paz y claridad real:',
-      verseRef: fallback.verseRef,
-      verseTeaching: fallback.verseTeaching,
-      impulsePath: fallback.impulsePath,
-      wisePath: fallback.wisePath,
-      figureName: fallback.figureName,
-      figureStory: fallback.figureStory,
-    );
-  }
-
-  static Future<ChatMessage> generateReply({
+  static Future<ChatMessage> sendToGemini({
+    required List<ChatMessage> history,
     required String userText,
     required bool crossroadsMode,
     required String apiKey,
     required String time,
   }) async {
-    if (apiKey.trim().isNotEmpty) {
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) {
+      return ChatMessage(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        isUser: false,
+        isError: true,
+        text:
+            'Todavía no hay una API Key configurada. Toca los tres punticos (...) arriba a la derecha para pegarla, o agrégala en GitHub Secrets como GEMINI_API_KEY.',
+        time: time,
+      );
+    }
+
+    final systemPrompt = crossroadsMode
+        ? '''
+Eres Palabra Viva, un amigo sabio y consejero bíblico en español. Hablas con cercanía, claridad y empatía, sin sonar robótico ni dar sermones largos.
+El usuario activó el MODO ENCRUCIJADA porque tiene un dilema o decisión real.
+Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con estas claves exactas:
+- "reply": 1 o 2 frases cercanas reconociendo su situación e introduciendo los dos caminos.
+- "impulsePath": 2 frases directas y realistas sobre qué suele pasar si actúa por impulso en caliente.
+- "wisePath": 2 frases con una acción concreta y práctica que puede hacer hoy mismo basada en la Biblia.
+- "verseRef": cita bíblica exacta que mejor encaja con la situación (ej. "Proverbios 15:1").
+- "verseText": texto breve y claro en español de ese versículo (fiel al pasaje bíblico).
+- "figureName": nombre de un personaje bíblico que vivió un dilema parecido.
+- "figureStory": máximo 2 frases contando qué decidió ese personaje y cómo terminó su historia.
+'''
+        : '''
+Eres Palabra Viva, un chat bíblico cercano, humano y claro en español. Respondes preguntas sobre la Biblia, dudas de fe o situaciones de la vida diaria como un amigo sabio: directo, empático y sin sermones aburridos.
+Si el usuario hace una pregunta de seguimiento, ten en cuenta la conversación anterior.
+Responde SIEMPRE en español y devuelve ÚNICAMENTE un objeto JSON válido con estas claves exactas:
+- "reply": respuesta clara, natural y útil de 2 a 4 líneas respondiendo exactamente lo que preguntó el usuario.
+- "verseRef": cita bíblica exacta relacionada con su pregunta (ej. "Filipenses 4:6-7"). Si el usuario solo saludó brevemente, igual ofrece una cita bonita de bienvenida.
+- "verseText": texto breve y claro en español de ese versículo (fiel al pasaje bíblico).
+''';
+
+    // Armar historial limpio (últimos 10 mensajes reales para mantener contexto)
+    final List> contents = [];
+    final recent = history.where((m) => !m.isError && m.id != 'welcome_1').toList();
+    final slice = recent.length > 10 ? recent.sublist(recent.length - 10) : recent;
+
+    for (final m in slice) {
+      if (m.isUser) {
+        contents.add({
+          'role': 'user',
+          'parts': [
+            {'text': m.text}
+          ],
+        });
+      } else if (contents.isNotEmpty) {
+        final summary = m.verseRef != null
+            ? '${m.text} (Cita usada: ${m.verseRef})'
+            : m.text;
+        contents.add({
+          'role': 'model',
+          'parts': [
+            {'text': summary}
+          ],
+        });
+      }
+    }
+
+    // Asegurar que el mensaje actual esté al final
+    if (contents.isEmpty || contents.last['role'] != 'user') {
+      contents.add({
+        'role': 'user',
+        'parts': [
+          {'text': userText}
+        ],
+      });
+    }
+
+    String lastError = 'No pude conectar con la IA.';
+
+    for (final model in _models) {
       try {
-        final aiMsg = await _askGemini(
-          userText: userText,
-          crossroadsMode: crossroadsMode,
-          apiKey: apiKey.trim(),
-          time: time,
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$cleanKey',
         );
-        if (aiMsg != null) return aiMsg;
+
+        final response = await http
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'system_instruction': {
+                  'parts': [
+                    {'text': systemPrompt}
+                  ]
+                },
+                'contents': contents,
+                'generationConfig': {
+                  'temperature': 0.7,
+                  'responseMimeType': 'application/json',
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 22));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          final rawText = body['candidates']?[0]?['content']?['parts']?[0]
+                  ?['text']
+              ?.toString();
+
+          if (rawText != null && rawText.trim().isNotEmpty) {
+            return _parseModelReply(
+              rawText: rawText,
+              crossroadsMode: crossroadsMode,
+              time: time,
+            );
+          }
+        } else if (response.statusCode == 400 || response.statusCode == 403) {
+          lastError =
+              'La API Key no fue aceptada por Google (error ${response.statusCode}). Revisa en (...) que esté bien copiada y sin espacios.';
+          break;
+        } else if (response.statusCode == 429) {
+          lastError =
+              'Llegaste al límite momentáneo del plan gratuito de Gemini. Espera un minutico e intenta de nuevo.';
+          // Probamos el segundo modelo antes de rendirnos
+          continue;
+        } else {
+          lastError = 'El servidor respondió con error ${response.statusCode}.';
+          continue;
+        }
+      } on TimeoutException {
+        lastError =
+            'La conexión tardó demasiado. Revisa tu internet e inténtalo otra vez.';
       } catch (_) {
-        // Si falla internet o la clave, cae suavemente al motor offline
+        lastError =
+            'Sin conexión a internet o no se pudo contactar a Gemini. Revisa tu red e intenta de nuevo.';
       }
     }
 
-    final guide = matchOffline(userText);
     return ChatMessage(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       isUser: false,
-      text: crossroadsMode
-          ? 'Aquí tienes los dos caminos frente a frente para que decidas con la cabeza fría:'
-          : guide.reply,
+      isError: true,
+      text: lastError,
       time: time,
-      verseRef: guide.verseRef,
-      verseTeaching: guide.verseTeaching,
-      isCrossroads: crossroadsMode,
-      impulsePath: guide.impulsePath,
-      wisePath: guide.wisePath,
-      figureName: guide.figureName,
-      figureStory: guide.figureStory,
     );
   }
 
-  static Future<ChatMessage?> _askGemini({
-    required String userText,
+  static ChatMessage _parseModelReply({
+    required String rawText,
     required bool crossroadsMode,
-    required String apiKey,
     required String time,
-  }) async {
-    final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
-    );
+  }) {
+    try {
+      String cleaned = rawText
+          .replaceAll('```json', '')
+          .replaceAll('```', '')
+          .trim();
 
-    final systemInstruction = crossroadsMode
-        ? 'Eres Palabra Viva, un consejero bíblico cercano, empático y práctico en español. '
-            'Responde SOLO con un objeto JSON válido sin bloques markdown, con las claves exactas: '
-            '"reply" (1 frase breve introduciendo el análisis), '
-            '"impulsePath" (2 líneas directas sobre qué pasa si actúa por impulso en caliente), '
-            '"wisePath" (2 líneas con una acción concreta y realista para hoy basada en la Biblia), '
-            '"verseRef" (cita bíblica exacta, ej: Proverbios 15:1), '
-            '"verseTeaching" (paráfrasis original y clara en español de la enseñanza de ese pasaje, sin copiar traducciones modernas con copyright), '
-            '"figureName" (nombre de un personaje bíblico que vivió algo parecido), '
-            '"figureStory" (máximo 2 líneas contando qué decidió y cómo terminó).'
-        : 'Eres Palabra Viva, un amigo sabio y cercano que responde dudas y situaciones de la vida basándose en la Biblia, en español natural sin sermones largos. '
-            'Responde SOLO con un objeto JSON válido sin bloques markdown, con las claves exactas: '
-            '"reply" (2 o 3 líneas empáticas y claras respondiendo al usuario), '
-            '"verseRef" (cita bíblica exacta, ej: Filipenses 4:6), '
-            '"verseTeaching" (paráfrasis original y clara en español de la enseñanza de ese pasaje, sin copiar traducciones modernas con copyright).';
+      final start = cleaned.indexOf('{');
+      final end = cleaned.lastIndexOf('}');
+      if (start != -1 && end != -1 && end > start) {
+        cleaned = cleaned.substring(start, end + 1);
+      }
 
-    final response = await http
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'contents': [
-              {
-                'parts': [
-                  {'text': '$systemInstruction\n\nMensaje del usuario: $userText'}
-                ]
-              }
-            ],
-            'generationConfig': {
-              'temperature': 0.7,
-              'responseMimeType': 'application/json',
-            },
-          }),
-        )
-        .timeout(const Duration(seconds: 15));
+      final parsed = jsonDecode(cleaned) as Map<String, dynamic>;
+      final reply = parsed['reply']?.toString().trim();
+      final verseRef = parsed['verseRef']?.toString().trim();
+      final verseText = parsed['verseText']?.toString().trim();
 
-    if (response.statusCode != 200) return null;
-
-    final body = jsonDecode(response.body);
-    final rawText =
-        body['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString();
-    if (rawText == null || rawText.isEmpty) return null;
-
-    final cleaned = rawText
-        .replaceAll('```json', '')
-        .replaceAll('```', '')
-        .trim();
-    final parsed = jsonDecode(cleaned) as Map<String, dynamic>;
-
-    return ChatMessage(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      isUser: false,
-      text: parsed['reply']?.toString() ?? 'Aquí tienes una guía bíblica:',
-      time: time,
-      verseRef: parsed['verseRef']?.toString() ?? 'Salmos 119:105',
-      verseTeaching: parsed['verseTeaching']?.toString() ??
-          'La sabiduría de Dios ilumina el paso siguiente cuando el camino parece oscuro.',
-      isCrossroads: crossroadsMode,
-      impulsePath: parsed['impulsePath']?.toString(),
-      wisePath: parsed['wisePath']?.toString(),
-      figureName: parsed['figureName']?.toString(),
-      figureStory: parsed['figureStory']?.toString(),
-    );
+      return ChatMessage(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        isUser: false,
+        text: (reply != null && reply.isNotEmpty)
+            ? reply
+            : 'Aquí tienes una guía basada en la Biblia:',
+        time: time,
+        verseRef: (verseRef != null && verseRef.isNotEmpty) ? verseRef : null,
+        verseText: (verseText != null && verseText.isNotEmpty) ? verseText : null,
+        isCrossroads: crossroadsMode,
+        impulsePath: parsed['impulsePath']?.toString().trim(),
+        wisePath: parsed['wisePath']?.toString().trim(),
+        figureName: parsed['figureName']?.toString().trim(),
+        figureStory: parsed['figureStory']?.toString().trim(),
+      );
+    } catch (_) {
+      // Si el modelo devolvió texto normal en vez de JSON, igual mostramos la respuesta real
+      return ChatMessage(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        isUser: false,
+        text: rawText.trim(),
+        time: time,
+      );
+    }
   }
 }
 
@@ -641,15 +484,15 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedTab = 0;
   bool _crossroadsMode = false;
   bool _isTyping = false;
-  String _apiKey = '';
-  int _capsuleSubTab = 0; // 0: Cápsulas activas, 1: Superados, 2: Guardados
+  String _apiKey = kEmbeddedApiKey;
+  int _capsuleSubTab = 0;
 
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
   final List<ChatMessage> _messages = [];
   List<PrayerCapsule> _capsules = [];
-  List<SavedTeaching> _savedList = [];
+  List<SavedVerse> _savedList = [];
 
   @override
   void initState() {
@@ -671,11 +514,11 @@ class _HomeScreenState extends State<HomeScreen> {
         id: 'welcome_1',
         isUser: false,
         text:
-            '¡Hola! Pregúntame lo que tengas en mente o activa el Modo Encrucijada si estás frente a una decisión difícil y quieres ver los dos caminos.',
+            '¡Hola! Pregúntame cualquier duda sobre la Biblia o cuéntame qué estás pasando hoy. Si estás frente a una decisión difícil, activa el Modo Encrucijada para ver los dos caminos.',
         time: _nowTime(),
         verseRef: 'Filipenses 4:6',
-        verseTeaching:
-            'No te dejes consumir por la preocupación; lleva cada inquietud a Dios con sinceridad y gratitud, y su paz cuidará tu mente.',
+        verseText:
+            'No se inquieten por nada; más bien, en toda ocasión, con oración y ruego, presenten sus peticiones a Dios.',
       ),
     );
   }
@@ -684,23 +527,23 @@ class _HomeScreenState extends State<HomeScreen> {
     final prefs = await SharedPreferences.getInstance();
     final capJson = prefs.getString('pv_capsules');
     final savedJson = prefs.getString('pv_saved');
-    final key = prefs.getString('pv_api_key') ?? '';
+    final localKey = prefs.getString('pv_api_key') ?? '';
 
     if (!mounted) return;
     setState(() {
-      _apiKey = key;
+      _apiKey = localKey.trim().isNotEmpty ? localKey.trim() : kEmbeddedApiKey;
       if (capJson != null) {
         final list = jsonDecode(capJson) as List;
         _capsules = list.map((e) => PrayerCapsule.fromJson(e)).toList();
       }
       if (savedJson != null) {
         final list = jsonDecode(savedJson) as List;
-        _savedList = list.map((e) => SavedTeaching.fromJson(e)).toList();
+        _savedList = list.map((e) => SavedVerse.fromJson(e)).toList();
       }
     });
   }
 
-  Future<void> _saveStorage() async {
+  Future<void> _saveStorage({bool saveCustomKey = false, String? customKey}) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       'pv_capsules',
@@ -710,7 +553,9 @@ class _HomeScreenState extends State<HomeScreen> {
       'pv_saved',
       jsonEncode(_savedList.map((e) => e.toJson()).toList()),
     );
-    await prefs.setString('pv_api_key', _apiKey);
+    if (saveCustomKey) {
+      await prefs.setString('pv_api_key', customKey ?? '');
+    }
   }
 
   String _nowTime() {
@@ -732,7 +577,7 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent + 120,
+          _scrollController.position.maxScrollExtent + 160,
           duration: const Duration(milliseconds: 280),
           curve: Curves.easeOut,
         );
@@ -747,21 +592,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final useCrossroads = forceCrossroads ?? _crossroadsMode;
     _inputController.clear();
 
+    final userMsg = ChatMessage(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      isUser: true,
+      text: text,
+      time: _nowTime(),
+    );
+
     setState(() {
-      _messages.add(
-        ChatMessage(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          isUser: true,
-          text: text,
-          time: _nowTime(),
-        ),
-      );
+      _messages.add(userMsg);
       _isTyping = true;
     });
     _scrollToBottom();
 
-    await Future.delayed(const Duration(milliseconds: 450));
-    final reply = await BibleBrain.generateReply(
+    final reply = await BibleAiService.sendToGemini(
+      history: List<ChatMessage>.from(_messages),
       userText: text,
       crossroadsMode: useCrossroads,
       apiKey: _apiKey,
@@ -776,7 +621,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _scrollToBottom();
   }
 
-  void _saveTeachingCard(String verseRef, String teaching) {
+  void _saveVerseCard(String verseRef, String verseText) {
     final already = _savedList.any((e) => e.verseRef == verseRef);
     if (already) {
       _showSnack('Ya está en tus guardados');
@@ -785,10 +630,10 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _savedList.insert(
         0,
-        SavedTeaching(
+        SavedVerse(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
           verseRef: verseRef,
-          teaching: teaching,
+          verseText: verseText,
           savedDate: _formatDate(DateTime.now()),
         ),
       );
@@ -806,7 +651,10 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(msg, style: const TextStyle(color: kBg, fontWeight: FontWeight.w600)),
+        content: Text(
+          msg,
+          style: const TextStyle(color: kBg, fontWeight: FontWeight.w600),
+        ),
         backgroundColor: kGold,
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 2),
@@ -814,9 +662,16 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  String _lastUserMessageText() {
+    for (int i = _messages.length - 1; i >= 0; i--) {
+      if (_messages[i].isUser) return _messages[i].text;
+    }
+    return '';
+  }
+
   void _openCapsuleCreator({
     required String verseRef,
-    required String teaching,
+    required String verseText,
     String? initialSituation,
     String? chosenStep,
   }) {
@@ -846,11 +701,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  const Row(
                     children: [
-                      const Icon(Icons.hourglass_top_rounded, color: kGold, size: 22),
-                      const SizedBox(width: 10),
-                      const Text(
+                      Icon(Icons.hourglass_top_rounded, color: kGold, size: 22),
+                      SizedBox(width: 10),
+                      Text(
                         'Guardar en Cápsula de Oración',
                         style: TextStyle(
                           fontSize: 17,
@@ -862,7 +717,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Guarda lo que estás pasando hoy. Cuando pase el plazo, volverás a verla para contar cómo saliste adelante.',
+                    'Guarda lo que estás pasando hoy. Cuando se cumpla el plazo, volverás a verla para contar cómo saliste adelante.',
                     style: TextStyle(color: kTextSecondary, fontSize: 13),
                   ),
                   const SizedBox(height: 16),
@@ -891,8 +746,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    '¿Cuándo quieres que te la recuerde?',
-                    style: TextStyle(color: kTextPrimary, fontSize: 13, fontWeight: FontWeight.w600),
+                    '¿Cuándo quieres abrirla?',
+                    style: TextStyle(
+                      color: kTextPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -925,7 +784,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onPressed: () {
                         final now = DateTime.now();
                         final sit = situationCtrl.text.trim().isEmpty
-                            ? 'Momento de reflexión con $verseRef'
+                            ? 'Momento de oración con $verseRef'
                             : situationCtrl.text.trim();
                         setState(() {
                           _capsules.insert(
@@ -934,7 +793,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               id: now.microsecondsSinceEpoch.toString(),
                               situation: sit,
                               verseRef: verseRef,
-                              teaching: teaching,
+                              verseText: verseText,
                               chosenStep: chosenStep,
                               createdAt: now,
                               unlockAt: now.add(Duration(days: selectedDays)),
@@ -992,13 +851,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  String _lastUserMessageText() {
-    for (int i = _messages.length - 1; i >= 0; i--) {
-      if (_messages[i].isUser) return _messages[i].text;
-    }
-    return '';
-  }
-
   void _openCapsuleReflectionDialog(PrayerCapsule capsule) {
     final noteCtrl = TextEditingController(text: capsule.outcomeNote ?? '');
     showDialog(
@@ -1044,7 +896,11 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 10),
               Text(
                 'Cita que te acompañó: ${capsule.verseRef}',
-                style: const TextStyle(color: kGold, fontSize: 12, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  color: kGold,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               const SizedBox(height: 14),
               TextField(
@@ -1052,7 +908,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 maxLines: 3,
                 style: const TextStyle(color: kTextPrimary, fontSize: 14),
                 decoration: InputDecoration(
-                  hintText: 'Escribe en un par de líneas qué pasó o qué aprendiste...',
+                  hintText: 'Escribe qué pasó o qué aprendiste...',
                   hintStyle: const TextStyle(color: kTextSecondary, fontSize: 13),
                   filled: true,
                   fillColor: kBg,
@@ -1093,7 +949,10 @@ class _HomeScreenState extends State<HomeScreen> {
               Navigator.pop(ctx);
               _showSnack('¡Marcado como Superado en tu diario!');
             },
-            child: const Text('Marcar Superado', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Marcar Superado',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
@@ -1101,7 +960,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openSettingsSheet() {
-    final keyCtrl = TextEditingController(text: _apiKey);
+    final keyCtrl = TextEditingController(
+      text: _apiKey == kEmbeddedApiKey ? '' : _apiKey,
+    );
+    final hasKey = _apiKey.trim().isNotEmpty;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1120,14 +983,42 @@ class _HomeScreenState extends State<HomeScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Opciones de Palabra Viva',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kTextPrimary),
+            Row(
+              children: [
+                const Text(
+                  'Conexión con IA',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: kTextPrimary,
+                  ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: hasKey
+                        ? kSuccessAccent.withAlpha(35)
+                        : kImpulseAccent.withAlpha(35),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    hasKey ? 'Activa' : 'Sin clave',
+                    style: TextStyle(
+                      color: hasKey ? kSuccessAccent : kImpulseAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
-            const Text(
-              'La app ya funciona sin internet con su guía integrada. Si quieres respuestas ilimitadas con IA, pega abajo tu clave gratis de Google AI Studio (Gemini):',
-              style: TextStyle(color: kTextSecondary, fontSize: 13),
+            Text(
+              kEmbeddedApiKey.isNotEmpty
+                  ? 'Esta app ya trae tu API Key integrada desde GitHub. Si algún día quieres usar otra diferente sin recompilar, pégala aquí abajo:'
+                  : 'Pega aquí tu API Key gratis de Google AI Studio (Gemini) para activar las respuestas reales del chat:',
+              style: const TextStyle(color: kTextSecondary, fontSize: 13),
             ),
             const SizedBox(height: 14),
             TextField(
@@ -1135,7 +1026,11 @@ class _HomeScreenState extends State<HomeScreen> {
               obscureText: true,
               style: const TextStyle(color: kTextPrimary, fontSize: 14),
               decoration: InputDecoration(
-                labelText: 'Gemini API Key (opcional)',
+                labelText: 'Gemini API Key',
+                hintText: kEmbeddedApiKey.isNotEmpty
+                    ? 'Deja vacío para usar la integrada'
+                    : 'AIza...',
+                hintStyle: const TextStyle(color: kTextSecondary, fontSize: 13),
                 labelStyle: const TextStyle(color: kTextSecondary),
                 filled: true,
                 fillColor: kBg,
@@ -1154,7 +1049,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       foregroundColor: kTextSecondary,
                       side: const BorderSide(color: kBorder),
                       padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                     onPressed: () {
                       setState(() {
@@ -1174,19 +1071,28 @@ class _HomeScreenState extends State<HomeScreen> {
                       backgroundColor: kGold,
                       foregroundColor: kBg,
                       padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                     onPressed: () {
-                      setState(() => _apiKey = keyCtrl.text.trim());
-                      _saveStorage();
+                      final entered = keyCtrl.text.trim();
+                      setState(() {
+                        _apiKey =
+                            entered.isNotEmpty ? entered : kEmbeddedApiKey;
+                      });
+                      _saveStorage(saveCustomKey: true, customKey: entered);
                       Navigator.pop(ctx);
                       _showSnack(
-                        _apiKey.isEmpty
-                            ? 'Modo offline activado'
-                            : 'IA conectada correctamente',
+                        _apiKey.isNotEmpty
+                            ? 'API Key lista para usar'
+                            : 'Sin API Key configurada',
                       );
                     },
-                    child: const Text('Guardar', style: TextStyle(fontWeight: FontWeight.bold)),
+                    child: const Text(
+                      'Guardar',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                   ),
                 ),
               ],
@@ -1204,6 +1110,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final readyCount = _capsules
         .where((c) => !c.isOvercome && DateTime.now().isAfter(c.unlockAt))
         .length;
+    final hasKey = _apiKey.trim().isNotEmpty;
 
     return Scaffold(
       appBar: PreferredSize(
@@ -1227,7 +1134,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       borderRadius: BorderRadius.circular(11),
                       border: Border.all(color: kGold.withAlpha(80)),
                     ),
-                    child: const Icon(Icons.menu_book_rounded, color: kGold, size: 20),
+                    child: const Icon(
+                      Icons.menu_book_rounded,
+                      color: kGold,
+                      size: 20,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Column(
@@ -1242,16 +1153,27 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      Text(
-                        _crossroadsMode && _selectedTab == 0
-                            ? 'Modo Encrucijada activo'
-                            : 'Chat Bíblico',
-                        style: TextStyle(
-                          color: _crossroadsMode && _selectedTab == 0
-                              ? kGold
-                              : kGold.withAlpha(200),
-                          fontSize: 12,
-                        ),
+                      Row(
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: hasKey ? kSuccessAccent : kImpulseAccent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _crossroadsMode && _selectedTab == 0
+                                ? 'Modo Encrucijada'
+                                : (hasKey ? 'Chat Bíblico • IA activa' : 'Falta API Key'),
+                            style: TextStyle(
+                              color: kGold.withAlpha(220),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -1262,7 +1184,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: Stack(
                       clipBehavior: Clip.none,
                       children: [
-                        const Icon(Icons.bookmark_border_rounded, color: kTextSecondary),
+                        const Icon(
+                          Icons.bookmark_border_rounded,
+                          color: kTextSecondary,
+                        ),
                         if (readyCount > 0)
                           Positioned(
                             right: -2,
@@ -1280,9 +1205,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Opciones',
+                    tooltip: 'Configurar API Key',
                     onPressed: _openSettingsSheet,
-                    icon: const Icon(Icons.more_horiz_rounded, color: kTextSecondary),
+                    icon: const Icon(
+                      Icons.more_horiz_rounded,
+                      color: kTextSecondary,
+                    ),
                   ),
                 ],
               ),
@@ -1335,7 +1263,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildChatTab() {
     return Column(
       children: [
-        // Selector superior para alternar Chat Normal / Modo Encrucijada
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
@@ -1357,8 +1284,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-
-        // Lista de mensajes
         Expanded(
           child: ListView.builder(
             controller: _scrollController,
@@ -1372,8 +1297,6 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
         ),
-
-        // Chips de sugerencias rápidas (igual que en el diseño)
         SizedBox(
           height: 40,
           child: ListView(
@@ -1381,24 +1304,21 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 14),
             children: [
               _quickChip(Icons.auto_awesome, 'Versículo del día', () {
-                _sendMessage('Dame un versículo del día para tener paz', false);
-              }),
-              _quickChip(Icons.alt_route_rounded, 'Tengo un dilema', () {
-                setState(() => _crossroadsMode = true);
                 _sendMessage(
-                  'Alguien me falló y tengo ganas de responderle feo, ¿qué hago?',
-                  true,
-                );
-              }),
-              _quickChip(Icons.favorite_border_rounded, 'Siento ansiedad', () {
-                _sendMessage(
-                  '¿Qué dice la Biblia cuando siento ansiedad o preocupación?',
+                  'Dame un versículo del día con una reflexión corta para hoy',
                   false,
                 );
               }),
-              _quickChip(Icons.school_outlined, 'Miedo a fallar', () {
+              _quickChip(Icons.alt_route_rounded, 'Pedir consejo', () {
+                setState(() => _crossroadsMode = true);
                 _sendMessage(
-                  'Tengo miedo de fallar en mis metas y estudios, necesito consejo',
+                  'Alguien me falló y tengo ganas de responderle feo, ¿qué debería hacer?',
+                  true,
+                );
+              }),
+              _quickChip(Icons.menu_book_rounded, 'Explicar pasaje', () {
+                _sendMessage(
+                  'Explícame de forma sencilla qué significa Salmos 23',
                   false,
                 );
               }),
@@ -1406,8 +1326,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 8),
-
-        // Barra inferior para escribir
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
           child: Row(
@@ -1557,8 +1475,12 @@ class _HomeScreenState extends State<HomeScreen> {
           border: Border.all(color: kBorder),
         ),
         child: const Text(
-          'Pensando una respuesta...',
-          style: TextStyle(color: kTextSecondary, fontSize: 13, fontStyle: FontStyle.italic),
+          'Buscando sabiduría en la Biblia...',
+          style: TextStyle(
+            color: kTextSecondary,
+            fontSize: 13,
+            fontStyle: FontStyle.italic,
+          ),
         ),
       ),
     );
@@ -1589,7 +1511,11 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Text(
                 msg.text,
-                style: const TextStyle(color: kTextPrimary, fontSize: 14.5, height: 1.38),
+                style: const TextStyle(
+                  color: kTextPrimary,
+                  fontSize: 14.5,
+                  height: 1.38,
+                ),
               ),
               const SizedBox(height: 4),
               Text(
@@ -1602,12 +1528,58 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
+    if (msg.isError) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: kImpulseBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: kImpulseAccent.withAlpha(110)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.wifi_off_rounded, color: kImpulseAccent, size: 17),
+                SizedBox(width: 7),
+                Text(
+                  'Aviso de conexión',
+                  style: TextStyle(
+                    color: kImpulseAccent,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              msg.text,
+              style: const TextStyle(color: kTextPrimary, fontSize: 13.5, height: 1.4),
+            ),
+            if (_apiKey.trim().isEmpty) ...[
+              const SizedBox(height: 10),
+              TextButton(
+                onPressed: _openSettingsSheet,
+                style: TextButton.styleFrom(
+                  foregroundColor: kGold,
+                  padding: EdgeInsets.zero,
+                ),
+                child: const Text('Configurar API Key ahora →'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Burbuja del asistente
           Container(
             constraints: BoxConstraints(
               maxWidth: MediaQuery.of(context).size.width * 0.88,
@@ -1652,24 +1624,25 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 10),
                 Text(
                   msg.text,
-                  style: const TextStyle(color: kTextPrimary, fontSize: 14.5, height: 1.42),
+                  style: const TextStyle(
+                    color: kTextPrimary,
+                    fontSize: 14.5,
+                    height: 1.42,
+                  ),
                 ),
               ],
             ),
           ),
-
-          // Tarjeta especial de Modo Encrucijada (dos caminos + personaje bíblico)
           if (msg.isCrossroads &&
               msg.impulsePath != null &&
               msg.wisePath != null) ...[
             const SizedBox(height: 10),
             _buildCrossroadsCard(msg),
-          ] else if (msg.verseRef != null && msg.verseTeaching != null) ...[
-            // Tarjeta bíblica dorada igual a la imagen
+          ] else if (msg.verseRef != null && msg.verseText != null) ...[
             const SizedBox(height: 10),
             _buildVerseCard(
               verseRef: msg.verseRef!,
-              teaching: msg.verseTeaching!,
+              verseText: msg.verseText!,
             ),
           ],
         ],
@@ -1679,7 +1652,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildVerseCard({
     required String verseRef,
-    required String teaching,
+    required String verseText,
   }) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(15),
@@ -1701,7 +1674,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        teaching,
+                        verseText,
                         style: const TextStyle(
                           color: kTextPrimary,
                           fontFamily: 'serif',
@@ -1727,20 +1700,20 @@ class _HomeScreenState extends State<HomeScreen> {
                             tooltip: 'Guardar en Cápsula',
                             onTap: () => _openCapsuleCreator(
                               verseRef: verseRef,
-                              teaching: teaching,
+                              verseText: verseText,
                             ),
                           ),
                           const SizedBox(width: 4),
                           _cardIconBtn(
                             icon: Icons.bookmark_border_rounded,
-                            tooltip: 'Guardar cita',
-                            onTap: () => _saveTeachingCard(verseRef, teaching),
+                            tooltip: 'Guardar versículo',
+                            onTap: () => _saveVerseCard(verseRef, verseText),
                           ),
                           const SizedBox(width: 4),
                           _cardIconBtn(
                             icon: Icons.copy_rounded,
                             tooltip: 'Copiar',
-                            onTap: () => _copyText('$teaching ($verseRef)'),
+                            onTap: () => _copyText('"$verseText" — $verseRef'),
                           ),
                         ],
                       ),
@@ -1766,7 +1739,6 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Camino 1: El impulso
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
@@ -1795,14 +1767,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 6),
                 Text(
                   msg.impulsePath ?? '',
-                  style: const TextStyle(color: kTextPrimary, fontSize: 13.5, height: 1.4),
+                  style: const TextStyle(
+                    color: kTextPrimary,
+                    fontSize: 13.5,
+                    height: 1.4,
+                  ),
                 ),
               ],
             ),
           ),
           const SizedBox(height: 10),
-
-          // Camino 2: El camino sabio
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
@@ -1841,13 +1815,28 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 6),
                 Text(
                   msg.wisePath ?? '',
-                  style: const TextStyle(color: kTextPrimary, fontSize: 13.5, height: 1.4),
+                  style: const TextStyle(
+                    color: kTextPrimary,
+                    fontSize: 13.5,
+                    height: 1.4,
+                  ),
                 ),
+                if (msg.verseText != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '"${msg.verseText}"',
+                    style: const TextStyle(
+                      color: kTextSecondary,
+                      fontFamily: 'serif',
+                      fontStyle: FontStyle.italic,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
-
-          // Alguien ya estuvo ahí
           if (msg.figureName != null && msg.figureStory != null) ...[
             const SizedBox(height: 10),
             Container(
@@ -1872,13 +1861,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(height: 4),
                   Text(
                     msg.figureStory!,
-                    style: const TextStyle(color: kTextSecondary, fontSize: 13, height: 1.38),
+                    style: const TextStyle(
+                      color: kTextSecondary,
+                      fontSize: 13,
+                      height: 1.38,
+                    ),
                   ),
                 ],
               ),
             ),
           ],
-
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
@@ -1887,11 +1879,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 backgroundColor: kGold,
                 foregroundColor: kBg,
                 padding: const EdgeInsets.symmetric(vertical: 11),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
               onPressed: () => _openCapsuleCreator(
                 verseRef: msg.verseRef ?? 'Proverbios 3:5',
-                teaching: msg.verseTeaching ?? msg.wisePath ?? '',
+                verseText: msg.verseText ?? msg.wisePath ?? '',
                 chosenStep: msg.wisePath,
               ),
               icon: const Icon(Icons.hourglass_top_rounded, size: 17),
@@ -1924,12 +1918,12 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // ==================== PESTAÑA 2: BIBLIA / GUÍA OFFLINE ====================
+  // ==================== PESTAÑA 2: BIBLIA / GUÍA RÁPIDA ====================
 
   Widget _buildBibleGuideTab() {
     return ListView.builder(
       padding: const EdgeInsets.all(16),
-      itemCount: BibleBrain.guides.length + 1,
+      itemCount: BibleAiService.topics.length + 1,
       itemBuilder: (context, index) {
         if (index == 0) {
           return const Padding(
@@ -1938,7 +1932,7 @@ class _HomeScreenState extends State<HomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Guía Bíblica para la vida diaria',
+                  'Guía Bíblica rápida',
                   style: TextStyle(
                     color: kTextPrimary,
                     fontSize: 19,
@@ -1947,7 +1941,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 SizedBox(height: 4),
                 Text(
-                  'Disponible sin internet. Toca cualquier tema para leerlo o llevarlo directo al chat.',
+                  'Disponible sin internet. Toca "Profundizar en el chat" para hablar del tema con la IA.',
                   style: TextStyle(color: kTextSecondary, fontSize: 13),
                 ),
               ],
@@ -1955,7 +1949,7 @@ class _HomeScreenState extends State<HomeScreen> {
           );
         }
 
-        final g = BibleBrain.guides[index - 1];
+        final t = BibleAiService.topics[index - 1];
         return Container(
           margin: const EdgeInsets.only(bottom: 12),
           padding: const EdgeInsets.all(15),
@@ -1976,7 +1970,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      g.category,
+                      t.category,
                       style: const TextStyle(
                         color: kGold,
                         fontSize: 11,
@@ -1986,14 +1980,18 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const Spacer(),
                   Text(
-                    g.verseRef,
-                    style: const TextStyle(color: kGold, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    t.verseRef,
+                    style: const TextStyle(
+                      color: kGold,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
               Text(
-                g.title,
+                t.title,
                 style: const TextStyle(
                   color: kTextPrimary,
                   fontSize: 16,
@@ -2002,7 +2000,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                g.verseTeaching,
+                t.summary,
                 style: const TextStyle(
                   color: kTextSecondary,
                   fontFamily: 'serif',
@@ -2020,24 +2018,42 @@ class _HomeScreenState extends State<HomeScreen> {
                         _selectedTab = 0;
                         _crossroadsMode = false;
                       });
-                      _sendMessage('Explícame sobre ${g.title.toLowerCase()}', false);
+                      _sendMessage(
+                        'Háblame más sobre ${t.title.toLowerCase()} según ${t.verseRef}',
+                        false,
+                      );
                     },
-                    icon: const Icon(Icons.chat_bubble_outline, size: 15, color: kGold),
-                    label: const Text('Hablar de esto', style: TextStyle(color: kGold, fontSize: 12.5)),
+                    icon: const Icon(
+                      Icons.chat_bubble_outline,
+                      size: 15,
+                      color: kGold,
+                    ),
+                    label: const Text(
+                      'Profundizar en el chat',
+                      style: TextStyle(color: kGold, fontSize: 12.5),
+                    ),
                   ),
                   const Spacer(),
                   IconButton(
                     onPressed: () => _openCapsuleCreator(
-                      verseRef: g.verseRef,
-                      teaching: g.verseTeaching,
-                      initialSituation: g.title,
+                      verseRef: t.verseRef,
+                      verseText: t.summary,
+                      initialSituation: t.title,
                     ),
-                    icon: const Icon(Icons.hourglass_top_rounded, size: 18, color: kTextSecondary),
+                    icon: const Icon(
+                      Icons.hourglass_top_rounded,
+                      size: 18,
+                      color: kTextSecondary,
+                    ),
                     tooltip: 'Guardar en Cápsula',
                   ),
                   IconButton(
-                    onPressed: () => _saveTeachingCard(g.verseRef, g.verseTeaching),
-                    icon: const Icon(Icons.bookmark_border_rounded, size: 19, color: kTextSecondary),
+                    onPressed: () => _saveVerseCard(t.verseRef, t.summary),
+                    icon: const Icon(
+                      Icons.bookmark_border_rounded,
+                      size: 19,
+                      color: kTextSecondary,
+                    ),
                     tooltip: 'Guardar',
                   ),
                 ],
@@ -2049,7 +2065,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // ==================== PESTAÑA 3: CÁPSULA DE ORACIÓN Y GUARDADOS ====================
+  // ==================== PESTAÑA 3: CÁPSULA Y GUARDADOS ====================
 
   Widget _buildCapsuleTab() {
     final activeCapsules = _capsules.where((c) => !c.isOvercome).toList();
@@ -2179,7 +2195,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
               const SizedBox(height: 8),
               Text(
-                '${c.verseRef} — ${c.teaching}',
+                '${c.verseRef} — ${c.verseText}',
                 style: const TextStyle(
                   color: kGold,
                   fontSize: 12.5,
@@ -2193,12 +2209,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: OutlinedButton.styleFrom(
                     foregroundColor: kGold,
                     side: BorderSide(color: kGold.withAlpha(140)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   onPressed: () => _openCapsuleReflectionDialog(c),
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
                   label: Text(
-                    isReady ? 'Abrir y contar cómo me fue' : 'Ya lo superé — abrir ahora',
+                    isReady
+                        ? 'Abrir y contar cómo me fue'
+                        : 'Ya lo superé — abrir ahora',
                   ),
                 ),
               ),
@@ -2272,7 +2292,11 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 10),
               Text(
                 'Cita que te sostuvo: ${c.verseRef}',
-                style: const TextStyle(color: kGold, fontSize: 12.5, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  color: kGold,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
@@ -2285,9 +2309,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_savedList.isEmpty) {
       return _emptyState(
         icon: Icons.bookmark_border_rounded,
-        title: 'Aún no tienes citas guardadas',
+        title: 'Aún no tienes versículos guardados',
         subtitle:
-            'Toca el ícono de marcador en cualquier tarjeta dorada del chat o de la guía bíblica para tenerla siempre a mano.',
+            'Toca el ícono de marcador en cualquier tarjeta dorada del chat para guardarla aquí.',
       );
     }
 
@@ -2300,7 +2324,7 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.only(bottom: 12),
           child: _buildVerseCard(
             verseRef: item.verseRef,
-            teaching: item.teaching,
+            verseText: item.verseText,
           ),
         );
       },
@@ -2333,7 +2357,11 @@ class _HomeScreenState extends State<HomeScreen> {
             Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: kTextSecondary, fontSize: 13.5, height: 1.45),
+              style: const TextStyle(
+                color: kTextSecondary,
+                fontSize: 13.5,
+                height: 1.45,
+              ),
             ),
           ],
         ),
