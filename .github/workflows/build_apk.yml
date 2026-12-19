@@ -42,8 +42,10 @@ jobs:
       - name: Instalar paquetes
         run: flutter pub get
 
-      - name: Compilar APK Release
-        run: flutter build apk --release
+      - name: Compilar APK Release con API Key segura
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: flutter build apk --release --dart-define=GEMINI_API_KEY="$GEMINI_API_KEY"
 
       - name: Subir APK listo para descargar
         uses: actions/upload-artifact@v4
